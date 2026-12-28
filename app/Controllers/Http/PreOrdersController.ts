@@ -147,7 +147,7 @@ export default class PreOrdersController {
   }
 
   // POST /pre-orders/:id/cancel (Cancel & Reverse Stock)
-  public async cancel({ params, response }: HttpContextContract) {
+  public async cancel({ params, auth, response }: HttpContextContract) {
     const stockChanges: any[] = [] // logged after commit
     const stockProblems: any[] = []
     const trx = await Database.transaction()
@@ -202,7 +202,13 @@ export default class PreOrdersController {
           warehouseStock.quantity += item.quantity
           await warehouseStock.save()
         } else {
-          stockProblems.push({ place: 'warehouse', productId: item.productId, notReturned: item.quantity })
+          // The row is deleted when stock reaches 0, so create it again.
+          await WarehouseStock.create({
+            productId: item.productId,
+            quantity: item.quantity,
+            updatedBy: auth.user!.id,
+          }, { client: trx })
+          stockChanges.push({ place: 'warehouse', productId: item.productId, before: 0, after: item.quantity })
         }
       }
 
@@ -254,7 +260,7 @@ export default class PreOrdersController {
   // }
 
 
-  public async update({ params, request, response }: HttpContextContract) {
+  public async update({ params, request, auth, response }: HttpContextContract) {
     const stockChanges: any[] = [] // logged after commit
     const stockProblems: any[] = []
     const trx = await Database.transaction()
@@ -281,7 +287,13 @@ export default class PreOrdersController {
           wStock.quantity += item.quantity
           await wStock.save()
         } else {
-          stockProblems.push({ place: 'warehouse', productId: item.productId, notReturned: item.quantity })
+          // The row is deleted when stock reaches 0, so create it again.
+          await WarehouseStock.create({
+            productId: item.productId,
+            quantity: item.quantity,
+            updatedBy: auth.user!.id,
+          }, { client: trx })
+          stockChanges.push({ step: 'revert', place: 'warehouse', productId: item.productId, before: 0, after: item.quantity })
         }
 
         // คืนยอดออกจาก Truck คันเดิม
