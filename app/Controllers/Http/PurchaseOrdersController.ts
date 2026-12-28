@@ -5,6 +5,7 @@ import Database from '@ioc:Adonis/Lucid/Database'
 import PurchaseOrder from 'App/Models/PurchaseOrder'
 import WarehouseStock from 'App/Models/WarehouseStock' // สมมติว่าคุณมี Model นี้
 import Log from 'App/Services/Log'
+import { publicMessage } from 'App/Services/ErrorMessage'
 
 export default class PurchaseOrdersController {
 
@@ -61,7 +62,7 @@ export default class PurchaseOrdersController {
     } catch (error) {
       await trx.rollback()
       Log.fail('purchase.create_failed', error, { supplier: supplier_name })
-      return response.status(500).send({ message: 'Error creating PO', error: error.message })
+      return response.status(500).send({ message: 'Error creating PO', error: publicMessage(error) })
     }
   }
 
@@ -112,7 +113,7 @@ export default class PurchaseOrdersController {
     } catch (error) {
       await trx.rollback()
       Log.fail('purchase.update_failed', error, { purchaseId: po.id })
-      return response.status(500).send({ message: 'Error updating PO', error: error.message })
+      return response.status(500).send({ message: 'Error updating PO', error: publicMessage(error) })
     }
   }
 
@@ -172,7 +173,7 @@ export default class PurchaseOrdersController {
     } catch (error) {
       await trx.rollback()
       Log.fail('purchase.approve_failed', error, { purchaseId: po.id })
-      return response.status(500).send({ message: 'Error approving PO', error: error.message })
+      return response.status(500).send({ message: 'Error approving PO', error: publicMessage(error) })
     }
   }
 

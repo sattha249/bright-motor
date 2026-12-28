@@ -8,16 +8,21 @@ const ts = require('typescript')
 const cases = []
 const test = (name, run) => cases.push({ name, run })
 
+function compile(file) {
+  const source = fs.readFileSync(path.join(__dirname, '../../app/Services', file), 'utf8')
+  return ts.transpileModule(source, { compilerOptions: {
+    module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true } }).outputText
+}
+const errorMessage = {}
+new Function('exports', compile('ErrorMessage.ts'))(errorMessage)
+
 function harness(ctx = null) {
   const lines = []
   const push = (stream) => (line) => lines.push({ stream, line })
-  const source = fs.readFileSync(path.join(__dirname, '../../app/Services/Log.ts'), 'utf8')
-  const compiled = ts.transpileModule(source, { compilerOptions: {
-    module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, esModuleInterop: true } })
   const module = { exports: {} }
-  vm.runInThisContext(`(function (module, exports, require, console) {${compiled.outputText}\n})`)(
+  vm.runInThisContext(`(function (module, exports, require, console) {${compile('Log.ts')}\n})`)(
     module, module.exports,
-    (name) => name === '@ioc:Adonis/Core/HttpContext' ? { get: () => ctx } : require(name),
+    (name) => ({ '@ioc:Adonis/Core/HttpContext': { get: () => ctx }, 'App/Services/ErrorMessage': errorMessage })[name] || require(name),
     { log: push('out'), warn: push('err'), error: push('err') })
   return { Log: module.exports.default, lines, last: () => lines[lines.length - 1] }
 }

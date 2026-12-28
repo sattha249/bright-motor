@@ -20,7 +20,7 @@ export default class HealthController {
         status: 'error',
         online: false,
         db: 'disconnected',
-        message: error.message || 'Database query failed',
+        message: 'Database query failed',
         timestamp: new Date().toISOString(),
       })
     }

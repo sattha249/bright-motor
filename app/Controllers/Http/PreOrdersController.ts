@@ -5,6 +5,7 @@ import WarehouseStock from 'App/Models/WarehouseStock'
 import PreOrderItem from 'App/Models/PreOrderItem'
 import TruckStock from 'App/Models/TruckStock' // คุณต้องมี Model นี้สำหรับสต็อกบนรถ
 import Log from 'App/Services/Log'
+import { publicMessage } from 'App/Services/ErrorMessage'
 
 export default class PreOrdersController {
 
@@ -142,7 +143,7 @@ export default class PreOrdersController {
     } catch (error) {
       await trx.rollback()
       Log.fail('preorder.create_failed', error, { truckId: data.truckId, customerId: data.customerId })
-      return response.badRequest({ message: error.message })
+      return response.badRequest({ message: publicMessage(error) })
     }
   }
 
@@ -222,7 +223,7 @@ export default class PreOrdersController {
     } catch (error) {
       await trx.rollback()
       Log.fail('preorder.cancel_failed', error, { preOrderId: params.id })
-      return response.badRequest({ message: error.message })
+      return response.badRequest({ message: publicMessage(error) })
     }
   }
 
@@ -244,7 +245,7 @@ export default class PreOrdersController {
     } catch (error) {
       await trx.rollback()
       Log.fail('preorder.confirm_failed', error, { preOrderId: params.id })
-      return response.badRequest({ message: error.message })
+      return response.badRequest({ message: publicMessage(error) })
     }
   }
 
@@ -402,7 +403,7 @@ export default class PreOrdersController {
       await trx.rollback()
       Log.fail('preorder.update_failed', error, { preOrderId: params.id })
       for (const problem of stockProblems) Log.warn('stock.mismatch', { reason: 'preorder_update_rolled_back', preOrderId: params.id, ...problem })
-      return response.status(500).json({ message: error.message })
+      return response.status(500).json({ message: publicMessage(error) })
     }
   }
 }

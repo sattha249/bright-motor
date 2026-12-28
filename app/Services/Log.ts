@@ -2,6 +2,7 @@ import { randomBytes } from 'crypto'
 import moment from 'moment'
 import HttpContext from '@ioc:Adonis/Core/HttpContext'
 import type { HttpContextContract } from '@ioc:Adonis/Core/HttpContext'
+import { hasQueryText, isRefusal } from 'App/Services/ErrorMessage'
 
 /*
 | One event per line, readable with `pm2 logs` and searchable with grep:
@@ -93,7 +94,7 @@ function write(level: Level, event: string, data: Data = {}, ctx = HttpContext.g
 function safeMessage(error: any): string {
   if (error?.sqlMessage) return error.sqlMessage
   const message = String(error?.message ?? error)
-  return /^(select|insert|update|delete|alter|create|drop)\s/i.test(message) && message.includes(' - ')
+  return hasQueryText(message) && message.includes(' - ')
     ? message.slice(message.lastIndexOf(' - ') + 3)
     : message
 }
@@ -124,9 +125,7 @@ export default class Log {
 
   /** For catch blocks: a refusal we threw ourselves is WARN, anything else is ERROR. */
   public static fail(event: string, error: any, data?: Data) {
-    const refused = (error?.status >= 400 && error?.status < 500) ||
-      (error?.constructor === Error && !(error as any).code && !(error as any).status)
-    if (refused) write('WARN', event, { ...data, ...describe(error, false) })
+    if (isRefusal(error)) write('WARN', event, { ...data, ...describe(error, false) })
     else this.error(event, error, data)
   }
 

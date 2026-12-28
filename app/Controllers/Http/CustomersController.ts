@@ -1,6 +1,7 @@
 import type { HttpContextContract } from '@ioc:Adonis/Core/HttpContext'
 import Customer from 'App/Models/Customer'
 import Log from 'App/Services/Log'
+import { publicMessage } from 'App/Services/ErrorMessage'
 
 export default class CustomersController {
   public async index({ request }: HttpContextContract) {
@@ -35,7 +36,7 @@ export default class CustomersController {
       return response.status(201).json(customer)
     } catch (error) {
       Log.fail('customer.create_failed', error)
-      return response.status(400).json({ message: 'Unable to create customer', error: error.message })
+      return response.status(400).json({ message: 'Unable to create customer', error: publicMessage(error) })
     }
   }
 

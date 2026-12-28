@@ -7,6 +7,7 @@ import ReturnLog from 'App/Models/ReturnLog'
 import ReturnLogItem from 'App/Models/ReturnLogItem'
 import StockLog from 'App/Models/StockLog'
 import Log from 'App/Services/Log'
+import { publicMessage } from 'App/Services/ErrorMessage'
 
 export default class ReturnController {
 
@@ -128,7 +129,7 @@ export default class ReturnController {
     } catch (error) {
       await trx.rollback()
       Log.fail('return.failed', error, { saleId: sellLogId })
-      return response.badRequest({ message: error.message || 'Error processing return' })
+      return response.badRequest({ message: publicMessage(error) })
     }
   }
 }

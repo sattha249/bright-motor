@@ -56,6 +56,7 @@ function harness({ warehouse = [], truck = [], items, status = 'Pending' }) {
       info: record('INFO'), warn: record('WARN'), changes: () => ({}),
       fail: (event, error) => logs.push({ level: 'WARN', event, message: error.message }),
     },
+    'App/Services/ErrorMessage': { publicMessage: (error) => error.message },
     'App/Models/PreOrder': model('preorders'), 'App/Models/PreOrderItem': model('items'),
     'App/Models/WarehouseStock': model('warehouse'), 'App/Models/TruckStock': model('truck'),
   }

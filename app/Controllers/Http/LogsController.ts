@@ -8,6 +8,7 @@ import Product from 'App/Models/Product'
 import SaleService, { SaleError } from 'App/Services/SaleService'
 import User from 'App/Models/User'
 import Log from 'App/Services/Log'
+import { publicMessage } from 'App/Services/ErrorMessage'
 const CREDIT_PERIOD = { week: 7, month: 24 } // days
 const INTEREST_RATE_PERCENT = 8 // 8% per selected_period you can move it to env , but this hard code for example
 
@@ -248,7 +249,7 @@ export default class SellLogsController {
     } catch (error) {
       await trx.rollback()
       Log.fail('credit.close_failed', error, { saleId: params.id })
-      return response.status(500).json({ message: 'Failed to close credit', error: error.message })
+      return response.status(500).json({ message: 'Failed to close credit', error: publicMessage(error) })
     }
   }
 
