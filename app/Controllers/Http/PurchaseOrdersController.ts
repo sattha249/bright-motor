@@ -4,12 +4,12 @@ import { DateTime } from 'luxon'
 import Database from '@ioc:Adonis/Lucid/Database'
 import PurchaseOrder from 'App/Models/PurchaseOrder'
 import WarehouseStock from 'App/Models/WarehouseStock' // สมมติว่าคุณมี Model นี้
+import Log from 'App/Services/Log'
 
 export default class PurchaseOrdersController {
 
   // GET /purchase-orders
   public async index({ request, auth }: HttpContextContract) {
-    console.log('🟢 API DO index', request.all())
     const page = request.input('page', 1)
     const perPage = request.input('perPage', 10)
     const user = auth.user!
@@ -28,13 +28,12 @@ export default class PurchaseOrdersController {
 
     // *** เพิ่ม .paginate() ***
     const result = await query.paginate(page, perPage)
-    console.log('🔴 API RESULT index', result.serialize())
+    Log.info('purchase.list', { rows: result.length, total: result.total })
     return result
   }
 
   // POST /purchase-orders
   public async store({ request, auth, response }: HttpContextContract) {
-    console.log('🟢 API DO store', request.all())
     const { supplier_name, notes, items } = request.only(['supplier_name', 'notes', 'items'])
     const user = auth.user!
 
@@ -56,41 +55,39 @@ export default class PurchaseOrdersController {
       
       await trx.commit()
       const result = await po.load('items')
-      console.log('🔴 API RESULT store', result)
+      Log.info('purchase.created', { purchaseId: po.id, supplier: supplier_name, items })
       return result
 
     } catch (error) {
       await trx.rollback()
-      console.log('🔴 API RESULT store ERROR', error)
+      Log.fail('purchase.create_failed', error, { supplier: supplier_name })
       return response.status(500).send({ message: 'Error creating PO', error: error.message })
     }
   }
 
   // GET /purchase-orders/:id
   public async show({ params }: HttpContextContract) {
-    console.log('🟢 API DO show', params)
     const result = await PurchaseOrder.query()
       .where('id', params.id)
       .preload('creator')
       .preload('approver')
       .preload('items', (itemsQuery) => itemsQuery.preload('product'))
       .firstOrFail()
-    console.log('🔴 API RESULT show', result.serialize())
+    Log.info('purchase.viewed', { purchaseId: result.id, status: result.status })
     return result
   }
 
   // PUT /purchase-orders/:id (สำหรับแก้ไข)
   public async update({ params, request, response, auth }: HttpContextContract) {
-    console.log('🟢 API DO update', { params, body: request.all() })
     const po = await PurchaseOrder.findOrFail(params.id)
 
     // ตรวจสอบสิทธิ์ (Admin หรือ เจ้าของ PO ที่ยังไม่อนุมัติ)
     if (auth.user!.role !== 'admin' && auth.user!.id !== po.userId) {
-      console.log('🔴 API RESULT update ERROR', 'You cannot edit this PO')
+      Log.warn('purchase.update_denied', { purchaseId: po.id, ownerId: po.userId })
       return response.forbidden({ message: 'You cannot edit this PO' })
     }
     if (po.status !== 'Pending') {
-      console.log('🔴 API RESULT update ERROR', 'Cannot edit an approved or cancelled PO')
+      Log.warn('purchase.update_denied', { purchaseId: po.id, status: po.status })
       return response.badRequest({ message: 'Cannot edit an approved or cancelled PO' })
     }
 
@@ -100,6 +97,7 @@ export default class PurchaseOrdersController {
     try {
       po.useTransaction(trx)
       po.merge({ supplier_name, notes })
+      const changes = Log.changes(po)
       await po.save()
 
       // ลบรายการเก่าและสร้างใหม่ (วิธีที่ง่ายที่สุด)
@@ -108,30 +106,32 @@ export default class PurchaseOrdersController {
 
       await trx.commit()
       const result = await po.load('items')
-      console.log('🔴 API RESULT update', result.serialize())
+      Log.info('purchase.updated', { purchaseId: po.id, changes, items })
       return result
 
     } catch (error) {
       await trx.rollback()
-      console.log('🔴 API RESULT update ERROR', error)
+      Log.fail('purchase.update_failed', error, { purchaseId: po.id })
       return response.status(500).send({ message: 'Error updating PO', error: error.message })
     }
   }
 
   // PATCH /purchase-orders/:id/approve (สำหรับ Admin)
  public async approve({ params, response, auth }: HttpContextContract) {
-    console.log('🟢 API DO approve', params)
     if (auth.user!.role !== 'admin') {
+      Log.warn('purchase.approve_denied', { purchaseId: params.id, reason: 'not_admin' })
       return response.forbidden({ message: 'Only admins can approve POs' })
     }
 
     const po = await PurchaseOrder.findOrFail(params.id)
     if (po.status !== 'Pending') {
+      Log.warn('purchase.approve_denied', { purchaseId: po.id, status: po.status })
       return response.badRequest({ message: 'PO has already been processed' })
     }
 
     await po.load('items')
 
+    const stockChanges: any[] = [] // logged after commit
     const trx = await Database.transaction()
     try {
       po.useTransaction(trx)
@@ -146,6 +146,7 @@ export default class PurchaseOrdersController {
         let stock = await WarehouseStock.query({ client: trx })
           .where('productId', item.productId) 
           .first()
+        const before = Number(stock?.quantity ?? 0)
 
         if (stock) {
           // ถ้ามี stock เดิม
@@ -159,35 +160,37 @@ export default class PurchaseOrdersController {
             updatedBy: auth.user!.id,
           }, { client: trx })
         }
+        stockChanges.push({ productId: item.productId, before, after: stock.quantity })
       }
 
       await trx.commit()
       const result = { message: 'Purchase Order approved and stock updated!', po }
-      console.log('🔴 API RESULT approve', { ...result, po: po.serialize() })
+      Log.info('purchase.approved', { purchaseId: po.id, items: po.items.length })
+      for (const change of stockChanges) Log.info('stock.changed', { reason: 'purchase_approve', place: 'warehouse', purchaseId: po.id, ...change })
       return response.ok(result)
 
     } catch (error) {
       await trx.rollback()
-      console.log('🔴 API RESULT approve ERROR', error)
+      Log.fail('purchase.approve_failed', error, { purchaseId: po.id })
       return response.status(500).send({ message: 'Error approving PO', error: error.message })
     }
   }
 
   // DELETE /purchase-orders/:id (สำหรับยกเลิก)
   public async destroy({ params, response, auth }: HttpContextContract) {
-    console.log('🟢 API DO destroy', params)
     const po = await PurchaseOrder.findOrFail(params.id)
     
     if (auth.user!.role !== 'admin' && auth.user!.id !== po.userId) {
-      console.log('🔴 API RESULT destroy ERROR', 'You cannot cancel this PO')
+      Log.warn('purchase.cancel_denied', { purchaseId: po.id, ownerId: po.userId })
       return response.forbidden({ message: 'You cannot cancel this PO' })
     }
     
+    const before = po.status
     po.status = 'Cancelled'
     await po.save()
+    Log.info('purchase.cancelled', { purchaseId: po.id, before, after: po.status })
     
     const result = { message: 'Purchase Order has been cancelled' }
-    console.log('🔴 API RESULT destroy', result)
     return response.ok(result)
   }
 }

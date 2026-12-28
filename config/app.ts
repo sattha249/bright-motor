@@ -68,6 +68,9 @@ export const http: ServerConfig = {
   */
   generateRequestId: false,
 
+  // Lets App/Services/Log find the current request and user from anywhere.
+  useAsyncLocalStorage: true,
+
   /*
   |--------------------------------------------------------------------------
   | Trusting proxy servers

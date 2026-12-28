@@ -2,6 +2,7 @@ import type { HttpContextContract } from '@ioc:Adonis/Core/HttpContext'
 import Application from '@ioc:Adonis/Core/Application'
 import fs from 'fs'
 import path from 'path'
+import Log from 'App/Services/Log'
 
 export default class SettingsController {
   private qrCodePath = 'uploads/qrcode/qrcode.png' // เก็บชื่อไฟล์ไว้ตรงนี้
@@ -10,32 +11,30 @@ export default class SettingsController {
 
   // GET /setting/qrcode
   public async getQrCode({ response }: HttpContextContract) {
-    console.log('🟢 API DO getQrCode')
     const fullPath = path.join(Application.publicPath(), this.qrCodePath)
 
     if (!fs.existsSync(fullPath)) {
-      console.log('🔴 API RESULT getQrCode ERROR', 'QR code not found')
+      Log.warn('qrcode.missing')
       return response.status(404).send({ message: 'QR code not found' })
     }
 
-    console.log('🔴 API RESULT getQrCode', 'Downloaded QR Info')
+    Log.info('qrcode.downloaded')
     return response.download(fullPath)
   }
 
   public async uploadQrCode({ request, response }: HttpContextContract) {
-    console.log('🟢 API DO uploadQrCode')
     const qrFile = request.file('qrcode', {
       extnames: ['png', 'jpg', 'jpeg'],
       size: '2mb',
     })
 
     if (!qrFile) {
-      console.log('🔴 API RESULT uploadQrCode ERROR', 'No file uploaded')
+      Log.warn('qrcode.upload_denied', { reason: 'no_file' })
       return response.badRequest({ message: 'No file uploaded' })
     }
 
     if (!qrFile.isValid) {
-      console.log('🔴 API RESULT uploadQrCode ERROR', qrFile.errors)
+      Log.warn('qrcode.upload_denied', { reason: 'invalid_file', errors: qrFile.errors })
       return response.badRequest(qrFile.errors)
     }
 
@@ -50,13 +49,12 @@ export default class SettingsController {
     })
 
     const result = { message: 'QR code uploaded successfully' }
-    console.log('🔴 API RESULT uploadQrCode', result)
+    Log.info('qrcode.uploaded', { originalName: qrFile.clientName, size: qrFile.size })
     return response.ok(result)
   }
 
   // GET /settings/download-app
   public async downloadApp({ response }: HttpContextContract) {
-    console.log('🟢 API DO downloadApp')
     let apkPath = path.join(Application.appRoot, '..', this.apkFolderName, this.apkFileName)
 
     // หากไม่พบไฟล์ใน path แรก (เช่น ใน production ที่รันจากโฟลเดอร์ build) ให้ถอยออกอีก 1 ขั้น
@@ -68,11 +66,11 @@ export default class SettingsController {
     }
 
     if (!fs.existsSync(apkPath)) {
-      console.log('🔴 API RESULT downloadApp ERROR', 'APK file not found at: ' + apkPath)
+      Log.error('app_download.missing', new Error('APK file not found'), { apkPath })
       return response.status(404).send({ message: 'Application file not found' })
     }
 
-    console.log('🔴 API RESULT downloadApp', 'Downloaded APK Success')
+    Log.info('app_download.started', { apkPath })
     return response.attachment(apkPath, 'bright-motor.apk') // บังคับให้ดาวน์โหลดเป็นไฟล์ชื่อนี้
   }
 }

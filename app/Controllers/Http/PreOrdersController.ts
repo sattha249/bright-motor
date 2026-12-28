@@ -4,12 +4,12 @@ import PreOrder from 'App/Models/PreOrder'
 import WarehouseStock from 'App/Models/WarehouseStock'
 import PreOrderItem from 'App/Models/PreOrderItem'
 import TruckStock from 'App/Models/TruckStock' // คุณต้องมี Model นี้สำหรับสต็อกบนรถ
+import Log from 'App/Services/Log'
 
 export default class PreOrdersController {
 
   // GET /pre-orders (List Dashboard)
   public async index({ request }: HttpContextContract) {
-    console.log('🟢 API DO index', request.all())
     const page = request.input('page', 1)
     const limit = request.input('limit', 10)
     const status = request.input('status') // Filter status
@@ -40,29 +40,28 @@ export default class PreOrdersController {
 
     }
     const result = await query.paginate(page, limit)
-    console.log('🔴 API RESULT index', result.serialize())
+    Log.info('preorder.list', { status, truckId: request.input('truckId'), search, rows: result.length, total: result.total })
     return result
   }
 
   // GET /pre-orders/:id (Detail)
   public async show({ params }: HttpContextContract) {
-    console.log('🟢 API DO show', params)
     const result = await PreOrder.query()
       .where('id', params.id)
       .preload('items', (q) => q.preload('product'))
       .preload('truck')
       .preload('customer')
       .firstOrFail()
-    console.log('🔴 API RESULT show', result.serialize())
+    Log.info('preorder.viewed', { preOrderId: result.id, billNo: result.billNo, status: result.status })
     return result
   }
 
   // POST /pre-orders (Create & Transfer Stock)
   public async store({ request, auth, response }: HttpContextContract) {
-    console.log('🟢 API DO store', request.all())
     const data = request.all()
     // data structure same as sell-logs: truckId, customerId, items[], ...
 
+    const stockChanges: any[] = [] // logged after commit
     const trx = await Database.transaction()
 
     try {
@@ -103,6 +102,7 @@ export default class PreOrdersController {
         if (!warehouseStock || warehouseStock.quantity < item.quantity) {
           throw new Error(`สินค้า ${item.description || ('ID ' + item.productId)} มีไม่พอในคลัง (เหลือ ${warehouseStock?.quantity || 0})`)
         }
+        stockChanges.push({ place: 'warehouse', productId: item.productId, before: warehouseStock.quantity, after: warehouseStock.quantity - item.quantity })
         warehouseStock.quantity -= item.quantity
         if (warehouseStock.quantity <= 0) {
           await warehouseStock.delete()
@@ -116,6 +116,7 @@ export default class PreOrdersController {
           .where('truck_id', data.truckId)
           .andWhere('product_id', item.productId)
           .first()
+        const truckBefore = Number(truckStock?.quantity ?? 0)
 
         if (truckStock) {
           truckStock.quantity += item.quantity
@@ -127,22 +128,28 @@ export default class PreOrdersController {
             quantity: item.quantity
           }, { client: trx })
         }
+        stockChanges.push({ place: 'truck', truckId: data.truckId, productId: item.productId, before: truckBefore, after: truckStock?.quantity ?? item.quantity })
       }
 
       await trx.commit()
-      console.log('🔴 API RESULT store', preOrder.serialize())
+      Log.info('preorder.created', {
+        preOrderId: preOrder.id, billNo: preOrder.billNo, truckId: preOrder.truckId, customerId: preOrder.customerId,
+        totalSoldPrice: preOrder.totalSoldPrice, isCredit: preOrder.isCredit, items: data.items.length,
+      })
+      for (const change of stockChanges) Log.info('stock.changed', { reason: 'preorder_create', preOrderId: preOrder.id, ...change })
       return response.created(preOrder)
 
     } catch (error) {
       await trx.rollback()
-      console.log('🔴 API RESULT store ERROR', error)
+      Log.fail('preorder.create_failed', error, { truckId: data.truckId, customerId: data.customerId })
       return response.badRequest({ message: error.message })
     }
   }
 
   // POST /pre-orders/:id/cancel (Cancel & Reverse Stock)
   public async cancel({ params, response }: HttpContextContract) {
-    console.log('🟢 API DO cancel', params)
+    const stockChanges: any[] = [] // logged after commit
+    const stockProblems: any[] = []
     const trx = await Database.transaction()
     try {
       const preOrder = await PreOrder.query({ client: trx })
@@ -164,6 +171,10 @@ export default class PreOrdersController {
           .andWhere('product_id', item.productId)
           .first()
 
+        const truckBefore = Number(truckStock?.quantity ?? 0)
+        if (truckBefore < item.quantity) {
+          stockProblems.push({ place: 'truck', truckId: preOrder.truckId, productId: item.productId, available: truckBefore, expected: item.quantity })
+        }
         if (truckStock) {
           // เช็คว่าของในรถพอให้ดึงกลับไหม (เผื่อกรณีผิดพลาดอื่น)
           if (truckStock.quantity >= item.quantity) {
@@ -178,6 +189,7 @@ export default class PreOrdersController {
           } else {
             await truckStock.save()
           }
+          stockChanges.push({ place: 'truck', truckId: preOrder.truckId, productId: item.productId, before: truckBefore, after: truckStock.quantity })
         }
 
         // 2.2 Add back to Warehouse
@@ -186,19 +198,24 @@ export default class PreOrdersController {
           .first()
 
         if (warehouseStock) {
+          stockChanges.push({ place: 'warehouse', productId: item.productId, before: warehouseStock.quantity, after: warehouseStock.quantity + item.quantity })
           warehouseStock.quantity += item.quantity
           await warehouseStock.save()
+        } else {
+          stockProblems.push({ place: 'warehouse', productId: item.productId, notReturned: item.quantity })
         }
       }
 
       await trx.commit()
       const result = { message: 'ยกเลิกใบงานและดึงของกลับโกดังเรียบร้อย' }
-      console.log('🔴 API RESULT cancel', result)
+      Log.info('preorder.cancelled', { preOrderId: preOrder.id, billNo: preOrder.billNo, truckId: preOrder.truckId })
+      for (const change of stockChanges) Log.info('stock.changed', { reason: 'preorder_cancel', preOrderId: preOrder.id, ...change })
+      for (const problem of stockProblems) Log.warn('stock.mismatch', { reason: 'preorder_cancel', preOrderId: preOrder.id, ...problem })
       return response.ok(result)
 
     } catch (error) {
       await trx.rollback()
-      console.log('🔴 API RESULT cancel ERROR', error)
+      Log.fail('preorder.cancel_failed', error, { preOrderId: params.id })
       return response.badRequest({ message: error.message })
     }
   }
@@ -212,12 +229,15 @@ export default class PreOrdersController {
       if (preOrder.status !== 'Pending' && preOrder.status !== 'Completed') {
         throw new Error('ยืนยันได้เฉพาะรายการที่ยังไม่ Sync/Completed เท่านั้น')
       }
+      const before = preOrder.status
       preOrder.status = 'Completed'
       await preOrder.save()
       await trx.commit()
+      Log.info('preorder.confirmed_legacy', { preOrderId: preOrder.id, billNo: preOrder.billNo, before, after: 'Completed' })
       return response.ok({ message: 'ยืนยันการจัดส่งเรียบร้อย' })
     } catch (error) {
       await trx.rollback()
+      Log.fail('preorder.confirm_failed', error, { preOrderId: params.id })
       return response.badRequest({ message: error.message })
     }
   }
@@ -235,7 +255,8 @@ export default class PreOrdersController {
 
 
   public async update({ params, request, response }: HttpContextContract) {
-    console.log('🟢 API DO update', { params, body: request.all() })
+    const stockChanges: any[] = [] // logged after commit
+    const stockProblems: any[] = []
     const trx = await Database.transaction()
     try {
       const preOrder = await PreOrder.query({ client: trx })
@@ -256,8 +277,11 @@ export default class PreOrdersController {
           .first()
 
         if (wStock) {
+          stockChanges.push({ step: 'revert', place: 'warehouse', productId: item.productId, before: wStock.quantity, after: wStock.quantity + item.quantity })
           wStock.quantity += item.quantity
           await wStock.save()
+        } else {
+          stockProblems.push({ place: 'warehouse', productId: item.productId, notReturned: item.quantity })
         }
 
         // คืนยอดออกจาก Truck คันเดิม
@@ -266,6 +290,10 @@ export default class PreOrdersController {
           .andWhere('product_id', item.productId)
           .first()
 
+        const truckBefore = Number(tStock?.quantity ?? 0)
+        if (truckBefore < item.quantity) {
+          stockProblems.push({ place: 'truck', truckId: preOrder.truckId, productId: item.productId, available: truckBefore, expected: item.quantity })
+        }
         if (tStock) {
           if (tStock.quantity >= item.quantity) {
             tStock.quantity -= item.quantity
@@ -278,6 +306,7 @@ export default class PreOrdersController {
           } else {
             await tStock.save()
           }
+          stockChanges.push({ step: 'revert', place: 'truck', truckId: preOrder.truckId, productId: item.productId, before: truckBefore, after: tStock.quantity })
         }
       }
 
@@ -295,6 +324,7 @@ export default class PreOrdersController {
       preOrder.totalPrice = totalPrice
       preOrder.totalDiscount = totalDiscount
       preOrder.totalSoldPrice = totalSoldPrice
+      const changes = Log.changes(preOrder)
       await preOrder.save()
 
       // 5. สร้างรายการใหม่, ตัดสต็อกโกดัง และเพิ่มเข้าสต็อกรถ (Process New Items & Move Stock)
@@ -308,6 +338,7 @@ export default class PreOrdersController {
           throw new Error(`สินค้า ${item.description || ('ID ' + item.productId)} มีไม่พอในคลัง (เหลือ ${wStock?.quantity || 0})`)
         }
 
+        stockChanges.push({ step: 'apply', place: 'warehouse', productId: item.productId, before: wStock.quantity, after: wStock.quantity - item.quantity })
         wStock.quantity -= item.quantity
         if (wStock.quantity <= 0) {
           await wStock.delete()
@@ -320,6 +351,7 @@ export default class PreOrdersController {
           .where('truck_id', truckId)
           .andWhere('product_id', item.productId)
           .first()
+        const truckBefore = Number(tStock?.quantity ?? 0)
 
         if (tStock) {
           tStock.quantity += item.quantity
@@ -331,6 +363,7 @@ export default class PreOrdersController {
             quantity: item.quantity
           }, { client: trx })
         }
+        stockChanges.push({ step: 'apply', place: 'truck', truckId, productId: item.productId, before: truckBefore, after: tStock?.quantity ?? item.quantity })
 
         // สร้าง Item ใหม่
         await PreOrderItem.create({
@@ -346,12 +379,17 @@ export default class PreOrdersController {
 
       await trx.commit()
       const result = { message: 'Update success', id: preOrder.id }
-      console.log('🔴 API RESULT update', result)
+      Log.info('preorder.updated', {
+        preOrderId: preOrder.id, billNo: preOrder.billNo, changes, itemsBefore: oldItems.length, itemsAfter: items.length,
+      })
+      for (const change of stockChanges) Log.info('stock.changed', { reason: 'preorder_update', preOrderId: preOrder.id, ...change })
+      for (const problem of stockProblems) Log.warn('stock.mismatch', { reason: 'preorder_update', preOrderId: preOrder.id, ...problem })
       return response.json(result)
 
     } catch (error) {
       await trx.rollback()
-      console.log('🔴 API RESULT update ERROR', error)
+      Log.fail('preorder.update_failed', error, { preOrderId: params.id })
+      for (const problem of stockProblems) Log.warn('stock.mismatch', { reason: 'preorder_update_rolled_back', preOrderId: params.id, ...problem })
       return response.status(500).json({ message: error.message })
     }
   }

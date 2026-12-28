@@ -10,6 +10,7 @@
 */
 
 import Server from '@ioc:Adonis/Core/Server'
+import Log from 'App/Services/Log'
 
 /*
 |--------------------------------------------------------------------------
@@ -24,6 +25,9 @@ Server.middleware.register([
   () => import('@ioc:Adonis/Core/BodyParser'),
 ])
 
+
+// Runs before routing, so unknown URLs and failed logins are logged too.
+Server.hooks.before(async (ctx) => Log.startRequest(ctx))
 
 Server.middleware.registerNamed({
   auth: () => import('App/Middleware/Auth'),

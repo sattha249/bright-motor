@@ -15,9 +15,17 @@
 
 import Logger from '@ioc:Adonis/Core/Logger'
 import HttpExceptionHandler from '@ioc:Adonis/Core/HttpExceptionHandler'
+import Log from 'App/Services/Log'
 
 export default class ExceptionHandler extends HttpExceptionHandler {
   constructor () {
     super(Logger)
+  }
+
+  /** Every error no controller caught ends up here. */
+  public report (error: any) {
+    const status = error.status || 500
+    if (status >= 500) Log.error('request.exception', error)
+    else Log.warn('request.rejected', { status, code: error.code, message: error.message })
   }
 }

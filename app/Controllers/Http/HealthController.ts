@@ -1,5 +1,6 @@
 import type { HttpContextContract } from '@ioc:Adonis/Core/HttpContext'
 import Database from '@ioc:Adonis/Lucid/Database'
+import Log from 'App/Services/Log'
 
 export default class HealthController {
   public async index({ response }: HttpContextContract) {
@@ -14,6 +15,7 @@ export default class HealthController {
         timestamp: new Date().toISOString(),
       })
     } catch (error) {
+      Log.error('health.database_down', error)
       return response.status(503).json({
         status: 'error',
         online: false,
