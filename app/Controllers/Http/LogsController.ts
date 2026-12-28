@@ -6,6 +6,7 @@ import Database from '@ioc:Adonis/Lucid/Database'
 import moment from 'moment'
 import Product from 'App/Models/Product'
 import SaleService, { SaleError } from 'App/Services/SaleService'
+import SalesInsights, { parsePeriod } from 'App/Services/SalesInsights'
 import User from 'App/Models/User'
 import Log from 'App/Services/Log'
 import { publicMessage } from 'App/Services/ErrorMessage'
@@ -105,6 +106,23 @@ export default class SellLogsController {
       if (error instanceof SaleError) return response.status(error.status).json({ message: error.message })
       throw error
     }
+  }
+
+  /** Rankings for the dashboard. Loaded only when the user asks for them. */
+  public async insights({ auth, request, response }: HttpContextContract) {
+    if (!['admin', 'warehouse'].includes((auth.user as any)?.role)) {
+      Log.warn('sale.insights_denied')
+      return response.forbidden({ message: 'เฉพาะผู้ดูแลระบบและโกดังเท่านั้น' })
+    }
+    const { start_date: startDate, end_date: endDate } = request.qs()
+    const period = parsePeriod(startDate, endDate)
+    if (!period) {
+      Log.warn('sale.insights_rejected', { startDate, endDate })
+      return response.badRequest({ message: 'ช่วงวันที่ไม่ถูกต้อง (เลือกได้ไม่เกิน 1 ปี)' })
+    }
+    const result = await new SalesInsights().get(period)
+    Log.info('sale.insights', { startDate, endDate, days: period.days, trucks: result.trucks.length })
+    return result
   }
 
   public async summary({ auth, request, response }) {

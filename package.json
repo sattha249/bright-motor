@@ -10,7 +10,8 @@
     "test:bill": "node tests/isolated/sale-service.test.cjs",
     "test:log": "node tests/isolated/log.test.cjs",
     "test:preorder": "node tests/isolated/pre-order.test.cjs",
-    "test:error": "node tests/isolated/error-message.test.cjs"
+    "test:error": "node tests/isolated/error-message.test.cjs",
+    "test:insights": "node tests/isolated/sales-insights.test.cjs"
   },
   "devDependencies": {
     "@adonisjs/assembler": "^5.9.6",
