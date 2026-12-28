@@ -1,11 +1,49 @@
 import type { HttpContextContract } from '@ioc:Adonis/Core/HttpContext'
-import Database from '@ioc:Adonis/Lucid/Database'
+import Database, { TransactionClientContract } from '@ioc:Adonis/Lucid/Database'
 import PreOrder from 'App/Models/PreOrder'
 import WarehouseStock from 'App/Models/WarehouseStock'
 import PreOrderItem from 'App/Models/PreOrderItem'
 import TruckStock from 'App/Models/TruckStock' // คุณต้องมี Model นี้สำหรับสต็อกบนรถ
 import Log from 'App/Services/Log'
 import { publicMessage } from 'App/Services/ErrorMessage'
+
+/**
+ * Moves a pre-order item from the truck back to the warehouse. The truck may already have sold
+ * some of it, so only what is really left goes back.
+ */
+async function returnToWarehouse(trx: TransactionClientContract, truckId: number, item: PreOrderItem, userId: number) {
+  const { productId } = item
+  // Locked so a sale at the same moment cannot take the units we are returning.
+  const truckStock = await TruckStock.query({ client: trx })
+    .where('truck_id', truckId).andWhere('product_id', productId).forUpdate().first()
+  const onTruck = Number(truckStock?.quantity ?? 0)
+  const returned = Math.max(0, Math.min(onTruck, item.quantity))
+  const problem = returned < item.quantity
+    ? { place: 'truck', truckId, productId, available: onTruck, expected: item.quantity, returned }
+    : null
+  if (!truckStock || returned === 0) return { changes: [], problem }
+
+  truckStock.quantity = onTruck - returned
+  if (truckStock.quantity <= 0) await truckStock.delete()
+  else await truckStock.save()
+
+  const warehouseStock = await WarehouseStock.query({ client: trx }).where('product_id', productId).first()
+  const inWarehouse = Number(warehouseStock?.quantity ?? 0)
+  if (warehouseStock) {
+    warehouseStock.quantity = inWarehouse + returned
+    await warehouseStock.save()
+  } else {
+    // The row is deleted when stock reaches 0, so create it again.
+    await WarehouseStock.create({ productId, quantity: returned, updatedBy: userId }, { client: trx })
+  }
+  return {
+    changes: [
+      { place: 'truck', truckId, productId, before: onTruck, after: onTruck - returned },
+      { place: 'warehouse', productId, before: inWarehouse, after: inWarehouse + returned },
+    ],
+    problem,
+  }
+}
 
 export default class PreOrdersController {
 
@@ -166,51 +204,9 @@ export default class PreOrdersController {
 
       // 2. Reverse Stock (Truck -> Warehouse)
       for (const item of preOrder.items) {
-        // 2.1 Deduct from Truck
-        const truckStock = await TruckStock.query({ client: trx })
-          .where('truck_id', preOrder.truckId)
-          .andWhere('product_id', item.productId)
-          .first()
-
-        const truckBefore = Number(truckStock?.quantity ?? 0)
-        if (truckBefore < item.quantity) {
-          stockProblems.push({ place: 'truck', truckId: preOrder.truckId, productId: item.productId, available: truckBefore, expected: item.quantity })
-        }
-        if (truckStock) {
-          // เช็คว่าของในรถพอให้ดึงกลับไหม (เผื่อกรณีผิดพลาดอื่น)
-          if (truckStock.quantity >= item.quantity) {
-            truckStock.quantity -= item.quantity
-          } else {
-            // กรณีของหายไปไหนไม่รู้ ให้ลบเท่าที่มี หรือ throw error
-            truckStock.quantity = 0
-          }
-
-          if (truckStock.quantity <= 0) {
-            await truckStock.delete()
-          } else {
-            await truckStock.save()
-          }
-          stockChanges.push({ place: 'truck', truckId: preOrder.truckId, productId: item.productId, before: truckBefore, after: truckStock.quantity })
-        }
-
-        // 2.2 Add back to Warehouse
-        const warehouseStock = await WarehouseStock.query({ client: trx })
-          .where('product_id', item.productId)
-          .first()
-
-        if (warehouseStock) {
-          stockChanges.push({ place: 'warehouse', productId: item.productId, before: warehouseStock.quantity, after: warehouseStock.quantity + item.quantity })
-          warehouseStock.quantity += item.quantity
-          await warehouseStock.save()
-        } else {
-          // The row is deleted when stock reaches 0, so create it again.
-          await WarehouseStock.create({
-            productId: item.productId,
-            quantity: item.quantity,
-            updatedBy: auth.user!.id,
-          }, { client: trx })
-          stockChanges.push({ place: 'warehouse', productId: item.productId, before: 0, after: item.quantity })
-        }
+        const { changes, problem } = await returnToWarehouse(trx, preOrder.truckId, item, auth.user!.id)
+        stockChanges.push(...changes)
+        if (problem) stockProblems.push(problem)
       }
 
       await trx.commit()
@@ -278,49 +274,9 @@ export default class PreOrdersController {
       // 1. คืนสต็อกเดิมกลับเข้า Warehouse และลดออกจาก Truck คันเดิม (Revert Stock)
       const oldItems = await PreOrderItem.query({ client: trx }).where('pre_order_id', preOrder.id)
       for (const item of oldItems) {
-        // คืนยอดเข้า Warehouse
-        const wStock = await WarehouseStock.query({ client: trx })
-          .where('product_id', item.productId)
-          .first()
-
-        if (wStock) {
-          stockChanges.push({ step: 'revert', place: 'warehouse', productId: item.productId, before: wStock.quantity, after: wStock.quantity + item.quantity })
-          wStock.quantity += item.quantity
-          await wStock.save()
-        } else {
-          // The row is deleted when stock reaches 0, so create it again.
-          await WarehouseStock.create({
-            productId: item.productId,
-            quantity: item.quantity,
-            updatedBy: auth.user!.id,
-          }, { client: trx })
-          stockChanges.push({ step: 'revert', place: 'warehouse', productId: item.productId, before: 0, after: item.quantity })
-        }
-
-        // คืนยอดออกจาก Truck คันเดิม
-        const tStock = await TruckStock.query({ client: trx })
-          .where('truck_id', preOrder.truckId)
-          .andWhere('product_id', item.productId)
-          .first()
-
-        const truckBefore = Number(tStock?.quantity ?? 0)
-        if (truckBefore < item.quantity) {
-          stockProblems.push({ place: 'truck', truckId: preOrder.truckId, productId: item.productId, available: truckBefore, expected: item.quantity })
-        }
-        if (tStock) {
-          if (tStock.quantity >= item.quantity) {
-            tStock.quantity -= item.quantity
-          } else {
-            tStock.quantity = 0
-          }
-
-          if (tStock.quantity <= 0) {
-            await tStock.delete()
-          } else {
-            await tStock.save()
-          }
-          stockChanges.push({ step: 'revert', place: 'truck', truckId: preOrder.truckId, productId: item.productId, before: truckBefore, after: tStock.quantity })
-        }
+        const { changes, problem } = await returnToWarehouse(trx, preOrder.truckId, item, auth.user!.id)
+        stockChanges.push(...changes.map((change) => ({ step: 'revert', ...change })))
+        if (problem) stockProblems.push(problem)
       }
 
       // 2. ลบรายการสินค้าเดิมออก

@@ -127,6 +127,40 @@ test('asking for more than exists still fails and changes nothing', async () => 
   assert.deepEqual(h.warehouse(2), [])
   assert.deepEqual(h.truck(2), [3])
 })
+test('cancel returns only what is still on the truck', async () => {
+  const h = harness({ warehouse: [{ productId: 2, quantity: 4 }], truck: [{ productId: 2, quantity: 1 }], items: [{ productId: 2, quantity: 3 }] })
+  assert.equal((await h.call('cancel')).status, 200)
+  assert.deepEqual(h.warehouse(2), [5])
+  assert.deepEqual(h.truck(2), [])
+  const problem = h.logs.find((l) => l.event === 'stock.mismatch')
+  assert.deepEqual([problem.expected, problem.returned], [3, 1])
+})
+test('cancel returns nothing when the truck has none left', async () => {
+  const h = harness({ items: [{ productId: 2, quantity: 3 }] })
+  assert.equal((await h.call('cancel')).status, 200)
+  assert.equal(h.state.preorders[0].status, 'Cancelled')
+  assert.deepEqual(h.warehouse(2), [])
+  assert.deepEqual(h.truck(2), [])
+})
+test('two lines of one product share what is left on the truck', async () => {
+  const h = harness({ truck: [{ productId: 2, quantity: 4 }], items: [{ productId: 2, quantity: 3 }, { productId: 2, quantity: 2 }] })
+  await h.call('cancel')
+  assert.deepEqual(h.warehouse(2), [4])
+  assert.deepEqual(h.truck(2), [])
+})
+test('removing a product returns only what is still on the truck', async () => {
+  const h = harness({ warehouse: [{ productId: 1, quantity: 9 }], truck: [{ productId: 2, quantity: 1 }], items: [{ productId: 2, quantity: 3 }] })
+  assert.equal((await h.call('update', edited([{ productId: 1, quantity: 4 }]))).status, 200)
+  assert.deepEqual(h.warehouse(2), [1])
+  assert.deepEqual(h.truck(2), [])
+})
+test('an edit cannot reserve units that were already sold', async () => {
+  const h = harness({ truck: [{ productId: 2, quantity: 1 }], items: [{ productId: 2, quantity: 3 }] })
+  const result = await h.call('update', edited([{ productId: 2, quantity: 3 }]))
+  assert.equal(result.status, 500)
+  assert.match(result.body.message, /เหลือ 1/)
+  assert.deepEqual(h.truck(2), [1])
+})
 
 ;(async () => {
   let passed = 0
