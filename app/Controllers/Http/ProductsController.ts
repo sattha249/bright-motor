@@ -3,11 +3,11 @@ import type { HttpContextContract } from '@ioc:Adonis/Core/HttpContext'
 import Product from 'App/Models/Product'
 import TruckStock from 'App/Models/TruckStock'
 import WarehouseStock from 'App/Models/WarehouseStock'
+import Log from 'App/Services/Log'
 // note max_quantity is using for showing percent only , we not limit stock by max_quantity ja
 
 export default class ProductsController {
   public async index({ request }: HttpContextContract) {
-    console.log('🟢 API DO index', request.all())
     const { category, brand, search, page = 1, perPage = 10 } = request.qs()
     const query = Product.query()
 
@@ -24,12 +24,11 @@ export default class ProductsController {
     }
 
     const result = await query.orderBy('id', 'desc').paginate(Number(page), Number(perPage))
-    console.log('🔴 API RESULT index', result.serialize())
+    Log.info('product.list', { category, brand, search, rows: result.length, total: result.total })
     return result
   }
 
   public async store({ request,response }: HttpContextContract) {
-    console.log('🟢 API DO store', request.all())
     const data = request.only([
       'product_code',
       'category',
@@ -46,17 +45,16 @@ export default class ProductsController {
     const existingProduct = await Product.findBy('product_code', data.product_code)
     if (existingProduct) {
       const errorResult = {success:false, message: 'Product code already exists' }
-      console.log('🔴 API RESULT store ERROR', errorResult)
+      Log.warn('product.create_denied', { reason: 'duplicate_code', productCode: data.product_code })
       return response.status(401).json(errorResult)
     }
     const result = await Product.create(data)
-    console.log('🔴 API RESULT store', result.serialize())
+    Log.info('product.created', { productId: result.id, productCode: result.productCode })
     return result
   }
 
   // new api for bulk insert products from csv
   public async bulkStore({ request,response }: HttpContextContract) {
-    console.log('🟢 API DO bulkStore', request.all())
     const products = request.input('products', [])
     const createdProducts: Product[] = []
     const mapProductCode = products.map(el => el.product_code)
@@ -64,7 +62,7 @@ export default class ProductsController {
     const duplicateProducts = existingProducts.map(el => el.productCode)
     if (duplicateProducts.length > 0) {
       const errorResult = {success:false, message: 'Some product codes already exist', duplicateProducts }
-      console.log('🔴 API RESULT bulkStore ERROR', errorResult)
+      Log.warn('product.bulk_create_denied', { reason: 'duplicate_code', duplicateProducts })
       return response.status(401).json(errorResult)
     }
     for (const item of products) {
@@ -81,21 +79,20 @@ export default class ProductsController {
           maxQuantity: item.max_quantity || 100
         })
         createdProducts.push(newProduct)
+        Log.info('product.created', { productId: newProduct.id, productCode: newProduct.productCode, bulk: true })
       }
     const result = { createdProducts }
-    console.log('🔴 API RESULT bulkStore', { createdProducts: createdProducts.map(p => p.serialize()) })
+    Log.info('product.bulk_created', { items: createdProducts.length })
     return result
   }
 
   public async show({ params }: HttpContextContract) {
-    console.log('🟢 API DO show', params)
     const product = await Product.findOrFail(params.id)
-    console.log('🔴 API RESULT show', product.serialize())
+    Log.info('product.viewed', { productId: product.id })
     return product
   }
 
   public async update({ params, request }: HttpContextContract) {
-    console.log('🟢 API DO update', { params, body: request.all() })
     const product = await Product.findOrFail(params.id)
     const data = request.only([
       'category',
@@ -110,15 +107,16 @@ export default class ProductsController {
     ])
 
     product.merge(data)
+    const changes = Log.changes(product)
     await product.save()
-    console.log('🔴 API RESULT update', product.serialize())
+    Log.info('product.updated', { productId: product.id, productCode: product.productCode, changes })
     return product
   }
 
   public async destroy({auth,response, params }: HttpContextContract) {
-    console.log('🟢 API DO destroy', params)
     const authUser =  auth.user
     if (authUser?.role !== 'admin') {
+      Log.warn('product.delete_denied', { productId: params.id })
       return response.status(401).json({success:false, message: 'Only admin can delete' })
     }
     const product = await Product.findOrFail(params.id)
@@ -127,15 +125,14 @@ export default class ProductsController {
     await TruckStock.query().where('product_id', productToDelete.id).delete()
     await WarehouseStock.query().where('product_id', productToDelete.id).delete()
     await product.delete()
+    Log.info('product.deleted', { productId: productToDelete.id, record: productToDelete })
     return { message: 'Deleted successfully' }
   }
 
   public async validateCodes({ request, response }: HttpContextContract) {
-    console.log('🟢 API DO validateCodes', request.all())
     const codes = request.input('codes', [])
     
     if (!codes || codes.length === 0) {
-      console.log('🔴 API RESULT validateCodes', [])
       return response.ok([])
     }
 
@@ -144,7 +141,7 @@ export default class ProductsController {
       .whereIn('product_code', codes)
       .select('id', 'product_code', 'description', 'brand', 'unit') // เลือกเฉพาะ field ที่จำเป็น
 
-    console.log('🔴 API RESULT validateCodes', products.map((p) => p.serialize()))
+    Log.info('product.codes_checked', { asked: codes.length, found: products.length })
     return response.ok(products)
   }
   

@@ -7,12 +7,13 @@ import moment from 'moment'
 import Product from 'App/Models/Product'
 import SaleService, { SaleError } from 'App/Services/SaleService'
 import User from 'App/Models/User'
+import Log from 'App/Services/Log'
+import { publicMessage } from 'App/Services/ErrorMessage'
 const CREDIT_PERIOD = { week: 7, month: 24 } // days
 const INTEREST_RATE_PERCENT = 8 // 8% per selected_period you can move it to env , but this hard code for example
 
 export default class SellLogsController {
   public async index({ request }) {
-    console.log('🟢 API DO index', request.all())
     const page = request.input('page', 1)
     const limit = request.input('limit', 10)
     const search = request.input('search', '')
@@ -65,12 +66,11 @@ export default class SellLogsController {
 
     query.orderBy('created_at', 'desc')
     const result = await query.paginate(page, limit)
-    console.log('🔴 API RESULT index', result.toJSON())
+    Log.info('sale.list', { truck, startDate, endDate, search, rows: result.length, total: result.total })
     return result
   }
 
   public async show({ params }: HttpContextContract) {
-    console.log('🟢 API DO show', params)
     const sellLog = await SellLog.query()
       .where('id', params.id)
       .preload('items', (itemQuery) => {
@@ -79,7 +79,7 @@ export default class SellLogsController {
       .preload('customer')
       .preload('truck')
       .firstOrFail()
-    console.log('🔴 API RESULT show', sellLog.toJSON())
+    Log.info('sale.viewed', { saleId: sellLog.id, billNo: sellLog.billNo })
     return sellLog
   }
 
@@ -99,13 +99,15 @@ export default class SellLogsController {
         message: created ? 'Sell log created successfully' : 'Already processed', data: sale,
       })
     } catch (error) {
+      Log.fail('sale.failed', error, {
+        billNo: input.billNo, preOrderId: input.preOrderId, truckId: input.truckId, customerId: input.customerId,
+      })
       if (error instanceof SaleError) return response.status(error.status).json({ message: error.message })
       throw error
     }
   }
 
   public async summary({ auth, request, response }) {
-    console.log('🟢 API DO summary', request.all())
     try {
       const startDate = request.input('start_date') || moment().startOf('month').format('YYYY-MM-DD HH:mm:ss')
       const endDate = request.input('end_date') || moment().endOf('month').format('YYYY-MM-DD HH:mm:ss')
@@ -145,19 +147,18 @@ export default class SellLogsController {
       const totalProductInStockResult = await WarehouseStock.query().count('* as count')
       const totalProductInStock = totalProductInStockResult[0].$extras.count || 0
       const result = { totalSales, totalProduct, totalProductInStock, totalDiscount }
-      console.log('🔴 API RESULT summary', result)
+      Log.info('sale.summary', { startDate, endDate, truck, ...result })
       return response.json(result)
 
     }
     catch (err) {
-      console.log('🔴 API RESULT summary ERROR', err)
+      Log.fail('sale.summary_failed', err)
       return response.status(500).json({ success: false, message: 'เกิดข้อผิดพลาดในการดึงข้อมูล' })
     }
   }
   // credit section
   // 1. แสดงรายการ Credit ทั้งหมด (Index) + Search
   public async indexCredit({ request, response }: HttpContextContract) {
-    console.log('🟢 API DO indexCredit', request.all())
     const page = request.input('page', 1)
     const limit = request.input('limit', 10)
     const search = request.input('search', '')
@@ -184,13 +185,12 @@ export default class SellLogsController {
     }
 
     const results = await query.paginate(page, limit)
-    console.log('🔴 API RESULT indexCredit', results.toJSON())
+    Log.info('credit.list', { search, rows: results.length, total: results.total })
     return response.json(results)
   }
 
   // 2. แสดงรายละเอียด Credit และคำนวณดอกเบี้ย (ShowCredit)
   public async showCredit({ params, response }: HttpContextContract) {
-    console.log('🟢 API DO showCredit', params)
     const sellLog = await SellLog.query().where('id', params.id).preload('customer').preload('items').firstOrFail()
 
     if (!sellLog.isPaid && sellLog.isCredit && CREDIT_PERIOD[sellLog.isCredit]) {
@@ -208,19 +208,24 @@ export default class SellLogsController {
         const rounds = Math.floor(diffDays / periodDays)
         const interestAmount = (sellLog.pendingAmount * (INTEREST_RATE_PERCENT / 100)) * rounds
 
+        const before = sellLog.interest
         sellLog.interest = interestAmount
         await sellLog.save()
+        if (Number(before) !== Number(interestAmount)) {
+          Log.info('credit.interest_updated', {
+            saleId: sellLog.id, billNo: sellLog.billNo, before, after: interestAmount, diffDays, rounds,
+          })
+        }
       }
     }
     await sellLog.load('items')
 
-    console.log('🔴 API RESULT showCredit', sellLog.toJSON())
+    Log.info('credit.viewed', { saleId: sellLog.id, billNo: sellLog.billNo, isPaid: sellLog.isPaid })
     return response.json(sellLog)
   }
 
   // 3. ปิด Credit (CloseCredit)
   public async closeCredit({ params, response }: HttpContextContract) {
-    console.log('🟢 API DO closeCredit', params)
     const trx = await Database.transaction()
 
     try {
@@ -237,18 +242,18 @@ export default class SellLogsController {
       await trx.commit()
 
       const result = { message: 'Credit closed successfully', data: sellLog }
-      console.log('🔴 API RESULT closeCredit', { ...result, data: sellLog.serialize() })
+      Log.info('credit.closed', {
+        saleId: sellLog.id, billNo: sellLog.billNo, pendingAmount: sellLog.pendingAmount, interest: sellLog.interest,
+      })
       return response.json(result)
     } catch (error) {
       await trx.rollback()
-      console.log('🔴 API RESULT closeCredit ERROR', error)
-      return response.status(500).json({ message: 'Failed to close credit', error: error.message })
+      Log.fail('credit.close_failed', error, { saleId: params.id })
+      return response.status(500).json({ message: 'Failed to close credit', error: publicMessage(error) })
     }
   }
 
   public async summaryCredit({ request, response }: HttpContextContract) {
-    console.log('🟢 API DO summaryCredit', request.all())
-    console.log('Generating credit summary report...')
 
     // 1. Get the 'groupBy' parameter from the request query string
     const groupBy = request.input('groupBy', 'truck') // default to 'truck'
@@ -298,7 +303,7 @@ export default class SellLogsController {
       total_paid_interest: Number(item.total_paid_interest || 0),
     }))
 
-    console.log('🔴 API RESULT summaryCredit', formattedData)
+    Log.info('credit.summary', { groupBy, rows: formattedData.length })
     return response.json(formattedData)
   }
 }

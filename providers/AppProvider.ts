@@ -13,10 +13,16 @@ export default class AppProvider {
   }
 
   public async ready () {
-    // App is ready
+    if (this.app.environment !== 'web') return
+    const { default: Log } = await import('App/Services/Log')
+    Log.info('app.ready', { pid: process.pid, node: process.version, env: process.env.NODE_ENV })
+    // Only observes: the process still crashes and pm2 still restarts it.
+    process.on('uncaughtExceptionMonitor', (error) => Log.error('app.crashed', error))
   }
 
   public async shutdown () {
-    // Cleanup, since app is going down
+    if (this.app.environment !== 'web') return
+    const { default: Log } = await import('App/Services/Log')
+    Log.info('app.shutdown', { pid: process.pid })
   }
 }

@@ -7,6 +7,9 @@ import TruckStock from 'App/Models/TruckStock'
 import WarehouseStock from 'App/Models/WarehouseStock'
 import Truck from 'App/Models/Truck'
 import User from 'App/Models/User'
+import Log from 'App/Services/Log'
+
+type StockChange = { productId: number; before: number; after: number }
 
 export class SaleError extends Error {
   constructor(message: string, public status = 400) {
@@ -36,7 +39,10 @@ export default class SaleService {
     // A retry must work even when the first request sold the last stock item.
     if (uuid && !preOrderId) {
       const sale = await this.existing(uuid, actor.id)
-      if (sale) return { sale, created: false }
+      if (sale) {
+        Log.info('sale.replayed', { saleId: sale.id, billNo: sale.billNo, uuid })
+        return { sale, created: false }
+      }
     }
 
     const clientBillNo = input.billNo
@@ -49,8 +55,9 @@ export default class SaleService {
       }
     }
 
+    let stockChanges: StockChange[] = []
     try {
-      return await Database.transaction(async (trx) => {
+      const result = await Database.transaction(async (trx) => {
         let data = input
         let preOrder: PreOrder | null = null
         if (preOrderId) {
@@ -110,7 +117,7 @@ export default class SaleService {
           isPaid: data.items.every((item) => item.is_paid !== false),
           interest: 0, isPreorder: data.isPreOrder || false,
         }, { client: trx })
-        await this.cutStock(data, preOrder ? 'truck' : actor.role, trx)
+        stockChanges = await this.cutStock(data, preOrder ? 'truck' : actor.role, trx)
         for (const item of data.items) {
           await SellLogItem.create({
             sellLogId: sale.id, productId: item.productId, quantity: item.quantity,
@@ -125,15 +132,35 @@ export default class SaleService {
         }
         return { sale, created: true }
       })
+      this.logResult(result, uuid, preOrderId, stockChanges)
+      return result
     } catch (error) {
       // MySQL resolves simultaneous inserts against the unique UUID at commit/rollback.
       if (error.code === 'ER_DUP_ENTRY') {
         const sale = uuid ? await this.existing(uuid, actor.id) : null
-        if (sale) return { sale, created: false }
+        if (sale) {
+          Log.warn('sale.duplicate_request', { saleId: sale.id, billNo: sale.billNo, uuid })
+          return { sale, created: false }
+        }
         throw new SaleError('Bill number already exists; contact support before retrying', 409)
       }
       throw error
     }
+  }
+
+  /** Called after commit, so a rolled-back sale never looks like it changed stock. */
+  private logResult({ sale, created }, uuid: string | undefined, preOrderId: number | undefined, stockChanges: StockChange[]) {
+    if (!created) {
+      Log.info('sale.replayed', { saleId: sale.id, billNo: sale.billNo, uuid, preOrderId })
+      return
+    }
+    Log.info('sale.created', {
+      saleId: sale.id, billNo: sale.billNo, uuid, preOrderId, customerId: sale.customerId,
+      truckId: sale.truckId, totalPrice: sale.totalPrice, totalDiscount: sale.totalDiscount,
+      totalSoldPrice: sale.totalSoldPrice, isCredit: sale.isCredit, pendingAmount: sale.pendingAmount,
+      isPaid: sale.isPaid,
+    })
+    for (const change of stockChanges) Log.info('stock.changed', { reason: 'sale', saleId: sale.id, ...change })
   }
 
   private validateItems(items: any) {
@@ -149,14 +176,20 @@ export default class SaleService {
     }
   }
 
-  private async cutStock(data: any, role: string, trx: TransactionClientContract) {
+  private async cutStock(data: any, role: string, trx: TransactionClientContract): Promise<StockChange[]> {
     // Consistent order reduces deadlocks when different bills share multiple products.
     const items = [...data.items].sort((a, b) => Number(a.productId) - Number(b.productId))
+    const place = role === 'truck' ? { place: 'truck', truckId: data.truckId } : { place: 'warehouse' }
+    const changes: StockChange[] = []
     for (const item of items) {
       const query = role === 'truck'
         ? TruckStock.query({ client: trx }).where('truck_id', data.truckId)
         : WarehouseStock.query({ client: trx })
       const stock = await query.where('product_id', item.productId).forUpdate().first()
+      const before = Number(stock?.quantity ?? 0)
+      if (before < Number(item.quantity)) {
+        Log.warn('stock.insufficient', { ...place, productId: item.productId, available: before, requested: item.quantity })
+      }
       if (!stock) throw new SaleError(`Product ${item.productId} not found`)
       if (Number(stock.quantity) < Number(item.quantity)) {
         throw new SaleError(`Not enough stock of product ${item.productId}`)
@@ -164,6 +197,8 @@ export default class SaleService {
       stock.quantity = Number(stock.quantity) - Number(item.quantity)
       if (stock.quantity <= 0) await stock.delete()
       else await stock.save()
+      changes.push({ ...place, productId: item.productId, before, after: stock.quantity })
     }
+    return changes
   }
 }

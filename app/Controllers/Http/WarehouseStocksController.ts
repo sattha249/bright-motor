@@ -4,10 +4,10 @@ import type { HttpContextContract } from '@ioc:Adonis/Core/HttpContext'
 import WarehouseStock from 'App/Models/WarehouseStock'
 import TruckStock from 'App/Models/TruckStock'
 import StockLog from 'App/Models/StockLog'
+import Log from 'App/Services/Log'
 
 export default class WarehouseStocksController {
   public async index({ request }) {
-    console.log('🟢 API DO index', request.all())
     const page = request.input('page', 1)
     const limit = request.input('limit', 10)
     const orderBy = request.input('orderBy','quantity')
@@ -26,24 +26,22 @@ export default class WarehouseStocksController {
     }
     query.orderBy(orderBy,sort)
     const result = await query.paginate(page, limit)
-    console.log('🔴 API RESULT index', result.serialize())
+    Log.info('warehouse.list', { search, rows: result.length, total: result.total })
     return result
   }
 
   public async show({ params }: HttpContextContract) {
-    console.log('🟢 API DO show', params)
     const result = await WarehouseStock.query().where('product_id', params.productId).preload('product')
-    console.log('🔴 API RESULT show', result.map((r) => r.serialize()))
+    Log.info('warehouse.viewed', { productId: params.productId, quantity: result[0]?.quantity ?? null })
     return result
   }
 
   public async import({ request, auth , response }: HttpContextContract) {
-    console.log('🟢 API DO import', request.all())
     const { products } = request.only(['products'])
     const user = auth.user!
     if (user.role !== 'admin' && user.role !== 'warehouse') {
        const errorResult = {success: false, message: 'คุณไม่มีสิทธิ์ในการนำเข้าสินค้า' }
-       console.log('🔴 API RESULT import ERROR', errorResult)
+       Log.warn('stock.import_denied', { items: products?.length })
        return response.status(500).json(errorResult)
     }
     try{
@@ -56,6 +54,7 @@ export default class WarehouseStocksController {
     let quantity = stock.quantity || 0
     stock.quantity = quantity + product.quantity
     await stock.save()
+    Log.info('stock.changed', { reason: 'import', place: 'warehouse', productId: product.productId, before: quantity, after: stock.quantity })
 
     createdStocks.push({
       productId: product.productId,
@@ -71,22 +70,20 @@ export default class WarehouseStocksController {
     }
     await StockLog.createMany(createdStocks)
     const result = { success: true, message: 'นำเข้าสินค้าเรียบร้อยแล้ว' ,detail : createdStocks }
-    console.log('🔴 API RESULT import', result)
+    Log.info('stock.imported', { items: createdStocks.length })
     return result
     }catch(err){
-      console.log(err)
       const errorResult = { success: false, message: 'เกิดข้อผิดพลาดในการนำเข้าสินค้า' }
-      console.log('🔴 API RESULT import ERROR', err)
+      Log.error('stock.import_failed', err, { items: products?.length })
       return response.status(500).json(errorResult)
     }
   }
 
   public async moveToTruck({ request,response, auth }: HttpContextContract) {
-    console.log('🟢 API DO moveToTruck', request.all())
     const { products, truckId } = request.only(['products', 'truckId'])
     if (auth.user?.role == 'truck') {
       const errorResult = {success:false, message: 'คุณไม่มีสิทธิ์ในการย้ายสินค้า' }
-      console.log('🔴 API RESULT moveToTruck ERROR', errorResult)
+      Log.warn('stock.move_denied', { to: 'truck', truckId })
       return response.status(401).json(errorResult)
     }
     try{
@@ -96,10 +93,13 @@ export default class WarehouseStocksController {
     const warehouseStock = await WarehouseStock.query()
       .where('product_id', product.productId)
       .firstOrFail()
-    console.log('[moveToTruck] product',product.productId, 'warehouseStock of product', warehouseStock.quantity , 'requested quantity', product.quantity)
     if (warehouseStock.quantity < product.quantity) {
       const errorResult = {success:false, message: 'ไม่สามารถย้ายสินค้าได้ เนื่องจากปริมาณในโกดังไม่เพียงพอ' }
-      console.log('🔴 API RESULT moveToTruck ERROR', errorResult)
+      // Items before this one have already moved: this endpoint has no transaction.
+      Log.warn('stock.insufficient', {
+        reason: 'move_to_truck', place: 'warehouse', truckId, productId: product.productId,
+        available: warehouseStock.quantity, requested: product.quantity, alreadyMoved: createdStocks.length,
+      })
       return response.status(400).json(errorResult)
     }
 
@@ -111,6 +111,8 @@ export default class WarehouseStocksController {
       .first()
 
     // ลดสินค้าในโกดัง
+    const warehouseBefore = warehouseStock.quantity
+    const truckBefore = Number(truckStock?.quantity ?? 0)
     warehouseStock.quantity -= product.quantity
     if (warehouseStock.quantity <= 0) {
       await warehouseStock.delete()
@@ -119,7 +121,6 @@ export default class WarehouseStocksController {
     }
 
     if (truckStock) {
-      console.log('truckStock', truckStock)
       truckStock.quantity += product.quantity
       await truckStock.save()
     } else {
@@ -129,6 +130,8 @@ export default class WarehouseStocksController {
         quantity:product.quantity,
       })
     }
+    Log.info('stock.changed', { reason: 'move_to_truck', place: 'warehouse', productId: product.productId, before: warehouseBefore, after: warehouseStock.quantity })
+    Log.info('stock.changed', { reason: 'move_to_truck', place: 'truck', truckId, productId: product.productId, before: truckBefore, after: truckStock?.quantity ?? product.quantity })
 
     createdStocks.push({
       productId: product.productId,
@@ -147,21 +150,19 @@ export default class WarehouseStocksController {
     await StockLog.createMany(createdStocks)
 
     const result = {success:true, message: 'ย้ายสินค้าไปยังรถสำเร็จ' }
-    console.log('🔴 API RESULT moveToTruck', result)
+    Log.info('stock.moved', { to: 'truck', truckId, items: createdStocks.length })
     return response.status(200).json(result)
     } catch (error) {
-    console.error('Error moving products to truck:', error)
-    console.log('🔴 API RESULT moveToTruck ERROR', error)
+    Log.fail('stock.move_failed', error, { to: 'truck', truckId, items: products?.length })
     return response.status(500).json({success:false, message: 'เกิดข้อผิดพลาดในการย้ายสินค้า' })
     }
   }
 
   async moveToWarehouse({ request,response, auth }: HttpContextContract) {
-    console.log('🟢 API DO moveToWarehouse', request.all())
     const { productId, truckId, quantity } = request.only(['productId', 'truckId','quantity'])
     if (auth.user?.role == 'truck') {
       const errorResult = {success:false, message: 'คุณไม่มีสิทธิ์ในการย้ายสินค้า' }
-      console.log('🔴 API RESULT moveToWarehouse ERROR', errorResult)
+      Log.warn('stock.move_denied', { to: 'warehouse', truckId, productId })
       return response.status(401).json(errorResult)
     }
     try{
@@ -171,10 +172,9 @@ export default class WarehouseStocksController {
       .where('truck_id', truckId)
       .where('product_id', productId)
       .firstOrFail()
-    console.log('[moveToWarehouse] product',productId, 'truckStock of product', truckStock.quantity , 'requested quantity', quantity)
     if (truckStock.quantity < quantity) {
       const errorResult = {success:false, message: 'ไม่สามารถย้ายสินค้าได้ เนื่องจากปริมาณในรถไม่เพียงพอ' }
-      console.log('🔴 API RESULT moveToWarehouse ERROR', errorResult)
+      Log.warn('stock.insufficient', { reason: 'move_to_warehouse', place: 'truck', truckId, productId, available: truckStock.quantity, requested: quantity })
       return response.status(400).json(errorResult)
     }
 
@@ -182,8 +182,9 @@ export default class WarehouseStocksController {
     const warehouseStock = await WarehouseStock.query()
       .where('product_id', productId)
       .first()
+    const warehouseBefore = Number(warehouseStock?.quantity ?? 0)
+    const truckBefore = truckStock.quantity
     if (warehouseStock) {
-      console.log('warehouseStock', warehouseStock)
       warehouseStock.quantity += quantity
       await warehouseStock.save()
     } else {
@@ -202,6 +203,8 @@ export default class WarehouseStocksController {
     else{
       await truckStock.save()
     }
+    Log.info('stock.changed', { reason: 'move_to_warehouse', place: 'truck', truckId, productId, before: truckBefore, after: truckStock.quantity })
+    Log.info('stock.changed', { reason: 'move_to_warehouse', place: 'warehouse', productId, before: warehouseBefore, after: warehouseStock?.quantity ?? quantity })
     createdStocks.push({
       productId: productId,
       quantity: quantity,
@@ -216,11 +219,10 @@ export default class WarehouseStocksController {
     await StockLog.createMany(createdStocks)
 
     const result = {success:true, message: 'ย้ายสินค้าไปยังโกดังสำเร็จ' }
-    console.log('🔴 API RESULT moveToWarehouse', result)
+    Log.info('stock.moved', { to: 'warehouse', truckId, productId, quantity })
     return response.status(200).json(result)
     } catch (error) {
-    console.error('Error moving products to warehouse:', error)
-    console.log('🔴 API RESULT moveToWarehouse ERROR', error)
+    Log.fail('stock.move_failed', error, { to: 'warehouse', truckId, productId, quantity })
     return response.status(500).json({success:false, message: 'เกิดข้อผิดพลาดในการย้ายสินค้า' })
     }
   }

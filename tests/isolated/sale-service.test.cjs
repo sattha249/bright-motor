@@ -23,6 +23,8 @@ function harness() {
     createdAt: '2026-10-01 10:00:00', items: [{ productId: 1, quantity: 2, price: 100, soldPrice: 90, discount: 10, isPaid: false }],
   }] }
   const locks = []
+  const logs = []
+  const record = (level) => (event, data) => logs.push({ level, event, ...data })
   let failItems = false
   let failStatus = false
   let duplicateOnInsert = null
@@ -90,6 +92,7 @@ function harness() {
   }
   const mocks = {
     '@ioc:Adonis/Lucid/Database': db,
+    'App/Services/Log': { info: record('INFO'), warn: record('WARN') },
     'App/Models/SellLog': model('sales'), 'App/Models/SellLogItem': model('items'),
     'App/Models/PreOrder': model('preorders'), 'App/Models/TruckStock': model('stocks'),
     'App/Models/WarehouseStock': model('warehouse'),
@@ -104,7 +107,7 @@ function harness() {
   const module = { exports: {} }
   vm.runInNewContext(compiled.outputText, { module, exports: module.exports,
     require: (name) => { assert.ok(mocks[name], name); return mocks[name] }, console })
-  return { service: new module.exports.default(), locks,
+  return { service: new module.exports.default(), locks, logs,
     get state() { return state }, get transactions() { return transactions },
     failItems: () => { failItems = true }, failStatus: () => { failStatus = true },
     duplicateOnInsert: (sale) => { duplicateOnInsert = sale },
@@ -230,6 +233,25 @@ test('a pending legacy preorder with an unlinked committed sale fails closed', a
   assert.equal(h.state.sales.length, 1)
   assert.equal(h.state.stocks[0].quantity, 2)
   assert.equal(h.state.preorders[0].status, 'Pending')
+})
+
+test('a committed sale logs the bill and stock before and after', async () => {
+  const h = harness()
+  const { sale } = await h.service.create(input({ items: [item, { ...item, productId: 2 }] }), actor, uuid)
+  assert.deepEqual(h.logs.map((l) => l.event), ['sale.created', 'stock.changed', 'stock.changed'])
+  assert.equal(h.logs[0].billNo, sale.billNo)
+  assert.deepEqual(h.logs.slice(1).map((l) => [l.place, l.truckId, l.productId, l.before, l.after]),
+    [['truck', 7, 1, 2, 0], ['truck', 7, 2, 5, 3]])
+  await h.service.create(input(), actor, uuid)
+  assert.equal(h.logs[3].event, 'sale.replayed')
+})
+test('a rolled-back sale never logs a stock change or a created bill', async () => {
+  const h = harness()
+  await assert.rejects(h.service.create(input({ items: [item, { ...item, productId: 2, quantity: 6 }] }), actor, uuid))
+  assert.deepEqual(h.logs.map((l) => [l.event, l.available, l.requested]), [['stock.insufficient', 5, 6]])
+  const broken = harness(); broken.failItems()
+  await assert.rejects(broken.service.create(input(), actor, uuid))
+  assert.equal(broken.logs.length, 0)
 })
 
 ;(async () => {

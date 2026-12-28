@@ -7,7 +7,10 @@
     "build": "node ace build --production",
     "start": "node server.js",
     "test": "node ace test",
-    "test:bill": "node tests/isolated/sale-service.test.cjs"
+    "test:bill": "node tests/isolated/sale-service.test.cjs",
+    "test:log": "node tests/isolated/log.test.cjs",
+    "test:preorder": "node tests/isolated/pre-order.test.cjs",
+    "test:error": "node tests/isolated/error-message.test.cjs"
   },
   "devDependencies": {
     "@adonisjs/assembler": "^5.9.6",

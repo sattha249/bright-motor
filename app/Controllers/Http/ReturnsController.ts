@@ -6,19 +6,21 @@ import TruckStock from 'App/Models/TruckStock'
 import ReturnLog from 'App/Models/ReturnLog'
 import ReturnLogItem from 'App/Models/ReturnLogItem'
 import StockLog from 'App/Models/StockLog'
+import Log from 'App/Services/Log'
+import { publicMessage } from 'App/Services/ErrorMessage'
 
 export default class ReturnController {
 
   public async returnItems({ request, response, auth, params }: HttpContextContract) {
-    console.log('🟢 API DO returnItems', { params, body: request.all() })
     const sellLogId = params.id
     const { items, reason } = request.only(['items', 'reason'])
     const user = auth.user
 
     if (!user) {
-      console.log('🔴 API RESULT returnItems ERROR', 'Please login')
       return response.unauthorized('Please login')
     }
+
+    const stockChanges: any[] = [] // logged after commit
 
     // เริ่ม Transaction
     const trx = await Database.transaction()
@@ -62,6 +64,7 @@ export default class ReturnController {
           .where('truck_id', sellLog.truckId)
           .where('product_id', sellLogItem.productId)
           .first()
+        const before = Number(truckStock?.quantity ?? 0)
 
         if (truckStock) {
           truckStock.quantity += returnQty
@@ -74,6 +77,11 @@ export default class ReturnController {
             quantity: returnQty
           }, { client: trx })
         }
+
+        stockChanges.push({
+          truckId: sellLog.truckId, productId: sellLogItem.productId, before, after: truckStock?.quantity ?? returnQty,
+          saleItemId: sellLogItem.id, soldQty, returnedBefore: returnedQty, returnedAfter: returnedQty + returnQty, refundPrice: item.refund_price,
+        })
 
         // C. สร้าง Stock Log (ตาม Schema ใหม่ของคุณ)
         await StockLog.create({
@@ -112,14 +120,16 @@ export default class ReturnController {
 
       await trx.commit()
       const result = { message: 'Success', returnLog }
-      console.log('🔴 API RESULT returnItems', { ...result, returnLog: returnLog.serialize() })
+      Log.info('return.created', {
+        returnId: returnLog.id, saleId: sellLog.id, billNo: sellLog.billNo, truckId: sellLog.truckId, reason, totalRefund,
+      })
+      for (const change of stockChanges) Log.info('stock.changed', { reason: 'return', place: 'truck', returnId: returnLog.id, ...change })
       return response.json(result)
 
     } catch (error) {
       await trx.rollback()
-      console.error(error)
-      console.log('🔴 API RESULT returnItems ERROR', error)
-      return response.badRequest({ message: error.message || 'Error processing return' })
+      Log.fail('return.failed', error, { saleId: sellLogId })
+      return response.badRequest({ message: publicMessage(error) })
     }
   }
 }
