@@ -1,6 +1,7 @@
 import type { HttpContextContract } from '@ioc:Adonis/Core/HttpContext'
 import Database, { TransactionClientContract } from '@ioc:Adonis/Lucid/Database'
 import PreOrder from 'App/Models/PreOrder'
+import Product from 'App/Models/Product'
 import WarehouseStock from 'App/Models/WarehouseStock'
 import PreOrderItem from 'App/Models/PreOrderItem'
 import TruckStock from 'App/Models/TruckStock' // คุณต้องมี Model นี้สำหรับสต็อกบนรถ
@@ -43,6 +44,18 @@ async function returnToWarehouse(trx: TransactionClientContract, truckId: number
     ],
     problem,
   }
+}
+
+/** For the client: what the user must be told did not go back to the warehouse. */
+async function describeShortages(trx: TransactionClientContract, problems: any[]) {
+  const shortages: any[] = []
+  for (const { productId, expected, returned } of problems) {
+    const product = await Product.query({ client: trx }).where('id', productId).first()
+    shortages.push({
+      product_id: productId, product_code: product?.productCode, product_name: product?.description, expected, returned,
+    })
+  }
+  return shortages
 }
 
 export default class PreOrdersController {
@@ -209,8 +222,9 @@ export default class PreOrdersController {
         if (problem) stockProblems.push(problem)
       }
 
+      const shortages = await describeShortages(trx, stockProblems)
       await trx.commit()
-      const result = { message: 'ยกเลิกใบงานและดึงของกลับโกดังเรียบร้อย' }
+      const result = { message: 'ยกเลิกใบงานและดึงของกลับโกดังเรียบร้อย', stock_shortages: shortages }
       Log.info('preorder.cancelled', { preOrderId: preOrder.id, billNo: preOrder.billNo, truckId: preOrder.truckId })
       for (const change of stockChanges) Log.info('stock.changed', { reason: 'preorder_cancel', preOrderId: preOrder.id, ...change })
       for (const problem of stockProblems) Log.warn('stock.mismatch', { reason: 'preorder_cancel', preOrderId: preOrder.id, ...problem })
@@ -346,8 +360,9 @@ export default class PreOrdersController {
         }, { client: trx })
       }
 
+      const shortages = await describeShortages(trx, stockProblems)
       await trx.commit()
-      const result = { message: 'Update success', id: preOrder.id }
+      const result = { message: 'Update success', id: preOrder.id, stock_shortages: shortages }
       Log.info('preorder.updated', {
         preOrderId: preOrder.id, billNo: preOrder.billNo, changes, itemsBefore: oldItems.length, itemsAfter: items.length,
       })

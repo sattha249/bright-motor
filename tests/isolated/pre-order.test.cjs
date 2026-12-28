@@ -13,6 +13,7 @@ function harness({ warehouse = [], truck = [], items, status = 'Pending' }) {
   let state = {
     warehouse: warehouse.map((r, i) => ({ id: i + 1, ...r })),
     truck: truck.map((r, i) => ({ id: i + 1, truckId: 7, ...r })),
+    products: [{ id: 1, productCode: 'A1', description: 'ผ้าเบรก' }, { id: 2, productCode: 'B2', description: 'หัวเทียน' }],
     items: items.map((r, i) => ({ id: i + 1, preOrderId: 1, ...r })),
     preorders: [{ id: 1, billNo: 'BMT-1-7-42', truckId: 7, customerId: 42, status }],
   }
@@ -58,7 +59,7 @@ function harness({ warehouse = [], truck = [], items, status = 'Pending' }) {
     },
     'App/Services/ErrorMessage': { publicMessage: (error) => error.message },
     'App/Models/PreOrder': model('preorders'), 'App/Models/PreOrderItem': model('items'),
-    'App/Models/WarehouseStock': model('warehouse'), 'App/Models/TruckStock': model('truck'),
+    'App/Models/Product': model('products'), 'App/Models/WarehouseStock': model('warehouse'), 'App/Models/TruckStock': model('truck'),
   }
   const source = fs.readFileSync(path.join(__dirname, '../../app/Controllers/Http/PreOrdersController.ts'), 'utf8')
   const compiled = ts.transpileModule(source, { compilerOptions: {
@@ -67,7 +68,7 @@ function harness({ warehouse = [], truck = [], items, status = 'Pending' }) {
   const module = { exports: {} }
   vm.runInNewContext(compiled.outputText, { module, exports: module.exports, Date,
     require: (name) => { assert.ok(mocks[name], name); return mocks[name] } })
-  const reply = (status) => (body) => ({ status, body })
+  const reply = (status) => (body) => ({ status, body: JSON.parse(JSON.stringify(body)) })
   const call = (method, body) => new module.exports.default()[method]({
     params: { id: 1 }, auth: { user: { id: 3 } }, request: { all: () => body },
     response: { ok: reply(200), json: reply(200), badRequest: reply(400), status: (code) => ({ json: reply(code) }) },
@@ -160,6 +161,18 @@ test('an edit cannot reserve units that were already sold', async () => {
   assert.equal(result.status, 500)
   assert.match(result.body.message, /เหลือ 1/)
   assert.deepEqual(h.truck(2), [1])
+})
+test('the client is told what could not be returned', async () => {
+  const short = { product_id: 2, product_code: 'B2', product_name: 'หัวเทียน', expected: 3, returned: 1 }
+  const cancelled = harness({ truck: [{ productId: 2, quantity: 1 }], items: [{ productId: 2, quantity: 3 }] })
+  assert.deepEqual((await cancelled.call('cancel')).body.stock_shortages, [short])
+  const updated = harness({ warehouse: [{ productId: 1, quantity: 9 }], truck: [{ productId: 2, quantity: 1 }], items: [{ productId: 2, quantity: 3 }] })
+  assert.deepEqual((await updated.call('update', edited([{ productId: 1, quantity: 4 }]))).body.stock_shortages, [short])
+})
+test('a complete return reports no shortages', async () => {
+  const stock = { truck: [{ productId: 2, quantity: 3 }], items: [{ productId: 2, quantity: 3 }] }
+  assert.deepEqual((await harness(stock).call('cancel')).body.stock_shortages, [])
+  assert.deepEqual((await harness(stock).call('update', edited([{ productId: 2, quantity: 1 }]))).body.stock_shortages, [])
 })
 
 ;(async () => {
